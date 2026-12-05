@@ -6,6 +6,14 @@ from django.utils import timezone
 from .models import SpeedReading, Trip
 
 
+def clean_trip_title(value):
+    """Shared rule for the trip name: 3-80 visible characters, surrounding spaces removed."""
+    title = " ".join(value.split())  # also collapses runs of spaces/tabs/newlines
+    if len(title) < 3:
+        raise forms.ValidationError("Trip name must be at least 3 characters.")
+    return title
+
+
 class StartTripForm(forms.ModelForm):
     """Shown before a ride. The speed limit is copied from the rider's profile, not typed here."""
 
@@ -15,22 +23,24 @@ class StartTripForm(forms.ModelForm):
         labels = {"title": "Trip name", "source": "Location source"}
         widgets = {"source": forms.RadioSelect}
 
-    def __init__(self, *args, rider, **kwargs):
+    def __init__(self, *args, rider, gps_allowed=True, **kwargs):
         self.rider = rider
+        self.gps_allowed = gps_allowed
         super().__init__(*args, **kwargs)
         self.fields["title"].initial = f"Ride on {timezone.localtime():%b %d, %Y}"
 
     def clean_title(self):
-        title = self.cleaned_data["title"].strip()
-        if len(title) < 3:
-            raise forms.ValidationError("Trip name must be at least 3 characters.")
-        return title
+        return clean_trip_title(self.cleaned_data["title"])
 
     def clean(self):
         cleaned = super().clean()
         # Business rule: only one trip in progress per rider (also enforced by a DB constraint).
         if Trip.objects.filter(rider=self.rider, status=Trip.Status.ACTIVE).exists():
             raise forms.ValidationError("You already have a trip in progress. End it before starting a new one.")
+        # Browsers only give GPS to pages opened over HTTPS or on localhost (PD2 issue ISS-01).
+        if cleaned.get("source") == Trip.Source.GPS and not self.gps_allowed:
+            self.add_error("source", "Device GPS only works when Vigil is opened over HTTPS or on localhost. "
+                                     "Choose Demo, or open the site over HTTPS.")
         return cleaned
 
     def save(self, commit=True):
@@ -81,8 +91,8 @@ class TripEditForm(forms.ModelForm):
         labels = {"title": "Trip name"}
         widgets = {"notes": forms.Textarea(attrs={"rows": 4, "maxlength": 500})}
 
+    def clean_notes(self):
+        return self.cleaned_data["notes"].strip()
+
     def clean_title(self):
-        title = self.cleaned_data["title"].strip()
-        if len(title) < 3:
-            raise forms.ValidationError("Trip name must be at least 3 characters.")
-        return title
+        return clean_trip_title(self.cleaned_data["title"])

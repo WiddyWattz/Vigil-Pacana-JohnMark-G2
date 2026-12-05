@@ -1,8 +1,10 @@
 import json
 from datetime import timedelta
 
-from django.test import TestCase
+from django.db import IntegrityError, transaction
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from django.views.defaults import server_error
 from django.utils import timezone
 
 from accounts.models import User
@@ -24,6 +26,8 @@ class TripTestCase(TestCase):
 
     def make_trip(self, rider=None, **kw):
         rider = rider or self.rider
+        if kw.get("status") == Trip.Status.COMPLETED:
+            kw.setdefault("ended_at", timezone.now())
         return Trip.objects.create(rider=rider, title="Test ride", speed_limit=rider.speed_limit,
                                    started_at=timezone.now() - timedelta(minutes=5), **kw)
 
@@ -34,7 +38,7 @@ class TripTestCase(TestCase):
 
 class StartTripTests(TripTestCase):
     def test_start_trip_copies_speed_limit_and_redirects_to_tracking(self):
-        resp = self.client.post(reverse("trips:start"), {"title": "Morning ride", "source": "GPS"})
+        resp = self.client.post(reverse("trips:start"), {"title": "Morning ride", "source": "GPS"}, secure=True)
         trip = Trip.objects.get()
         self.assertRedirects(resp, reverse("trips:track", args=[trip.pk]))
         self.assertEqual((trip.rider, trip.speed_limit, trip.status), (self.rider, 60, Trip.Status.ACTIVE))
@@ -217,7 +221,7 @@ class TripHistoryTests(TripTestCase):
 
     def test_admin_can_delete_but_not_edit_riders_trip(self):
         self.client.force_login(self.admin)
-        self.assertEqual(self.client.get(reverse("trips:edit", args=[self.mine.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("trips:edit", args=[self.mine.pk])).status_code, 403)
         resp = self.client.post(reverse("trips:delete", args=[self.mine.pk]), follow=True)
         self.assertContains(resp, "recorded by rider")
         self.assertFalse(Trip.objects.filter(pk=self.mine.pk).exists())
@@ -235,3 +239,150 @@ class TripHistoryTests(TripTestCase):
         resp = self.client.get(reverse("dashboards:admin_dashboard"))
         self.assertContains(resp, "Latest rider trips")
         self.assertContains(resp, "Other rider trip")
+
+
+class HardeningTests(TripTestCase):
+    """PD3: the core feature handles wrong input, wrong users and repeated actions safely."""
+
+    # --- Valid input ---------------------------------------------------------
+
+    def test_valid_trip_edit_is_saved_and_redirects(self):
+        trip = self.make_trip(status=Trip.Status.COMPLETED)
+        resp = self.client.post(reverse("trips:edit", args=[trip.pk]),
+                                {"title": "  Sunday   coast ride ", "notes": "  Windy.  "}, follow=True)
+        self.assertRedirects(resp, reverse("trips:detail", args=[trip.pk]))
+        self.assertContains(resp, "Trip details updated.")
+        trip.refresh_from_db()
+        self.assertEqual((trip.title, trip.notes), ("Sunday coast ride", "Windy."))
+
+    def test_gps_trip_allowed_on_localhost(self):
+        resp = self.client.post(reverse("trips:start"), {"title": "Local test", "source": "GPS"}, HTTP_HOST="localhost:8000")
+        self.assertRedirects(resp, reverse("trips:track", args=[Trip.objects.get().pk]))
+
+    # --- Invalid input -------------------------------------------------------
+
+    def test_whitespace_only_trip_name_rejected(self):
+        resp = self.client.post(reverse("trips:start"), {"title": "  a   ", "source": "SIMULATED"})
+        self.assertContains(resp, "at least 3 characters")
+        self.assertContains(resp, "Please correct the errors below.")
+        self.assertFalse(Trip.objects.exists())
+
+    @override_settings(ALLOWED_HOSTS=["192.168.1.5"])
+    def test_gps_trip_blocked_over_plain_http_on_local_network(self):
+        resp = self.client.post(reverse("trips:start"), {"title": "Phone test", "source": "GPS"}, HTTP_HOST="192.168.1.5:8000")
+        self.assertContains(resp, "Device GPS only works when Vigil is opened over HTTPS or on localhost")
+        self.assertFalse(Trip.objects.exists())
+
+    def test_readings_api_rejects_non_object_json_without_crashing(self):
+        trip = self.make_trip()
+        url = reverse("trips:readings", args=[trip.pk])
+        for body in ["[1, 2]", '"text"', "42", "null", '{"readings": "x"}', '{"readings": []}', b"\xff\xfe"]:
+            resp = self.client.post(url, body, content_type="application/json")
+            self.assertEqual(resp.status_code, 400, body)
+            self.assertIn("error", resp.json())
+        self.assertEqual(trip.readings.count(), 0)
+
+    def test_too_many_readings_in_one_request_rejected(self):
+        trip = self.make_trip()
+        start = timezone.now() - timedelta(minutes=3)
+        resp = self.post_readings(trip, [reading(i, 30, start=start) for i in range(61)])
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(trip.readings.count(), 0)
+
+    def test_negative_accuracy_rejected(self):
+        trip = self.make_trip()
+        resp = self.post_readings(trip, [{**reading(0, 30), "accuracy_m": -1}])
+        self.assertEqual(resp.status_code, 400)
+
+    # --- Business rules ------------------------------------------------------
+
+    def test_resent_readings_are_not_saved_twice(self):
+        trip = self.make_trip()
+        start = timezone.now() - timedelta(seconds=30)
+        batch = [reading(0, 70, start=start), reading(1, 40, start=start)]
+        self.post_readings(trip, batch)
+        resp = self.post_readings(trip, batch)  # the tracker retries after a network error
+        self.assertEqual((resp.json()["saved"], resp.json()["duplicates"]), (0, 2))
+        self.assertEqual((trip.readings.count(), trip.alerts.count()), (2, 1))
+
+    def test_low_accuracy_reading_never_creates_alert(self):
+        trip = self.make_trip()
+        resp = self.post_readings(trip, [{**reading(0, 90), "accuracy_m": SpeedAlert.MAX_ACCURACY_M + 50}])
+        self.assertEqual(resp.json()["saved"], 1)
+        self.assertEqual(trip.alerts.count(), 0)
+
+    def test_ending_a_trip_twice_is_harmless(self):
+        trip = self.make_trip()
+        self.post_readings(trip, [reading(0, 30, start=timezone.now() - timedelta(seconds=20))])
+        self.client.post(reverse("trips:end", args=[trip.pk]))
+        trip.refresh_from_db()
+        first_end = trip.ended_at
+        resp = self.client.post(reverse("trips:end", args=[trip.pk]), follow=True)
+        self.assertRedirects(resp, reverse("trips:detail", args=[trip.pk]))
+        self.assertContains(resp, "That trip has already ended.")
+        trip.refresh_from_db()
+        self.assertEqual(trip.ended_at, first_end)
+
+    def test_database_rejects_impossible_trip_data(self):
+        for bad in [{"status": Trip.Status.COMPLETED, "ended_at": None},
+                    {"ended_at": timezone.now() - timedelta(days=1)},
+                    {"distance_km": -5}]:
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                Trip.objects.create(rider=self.other, title="Bad", speed_limit=60,
+                                    started_at=timezone.now() - timedelta(minutes=5), **bad)
+
+    # --- Login required ------------------------------------------------------
+
+    def test_every_trip_page_requires_login(self):
+        trip = self.make_trip()
+        self.client.logout()
+        login = reverse("accounts:login")
+        for name, args in [("list", []), ("start", []), ("detail", [trip.pk]), ("edit", [trip.pk]),
+                           ("delete", [trip.pk]), ("track", [trip.pk])]:
+            url = reverse(f"trips:{name}", args=args)
+            self.assertRedirects(self.client.get(url), f"{login}?next={url}", msg_prefix=name)
+        self.assertEqual(self.post_readings(trip, [reading(0, 30)]).status_code, 302)
+        self.assertEqual(trip.readings.count(), 0)
+
+    # --- Blocked access to another user's record ----------------------------
+
+    def test_rider_cannot_touch_another_riders_trip_by_changing_the_id(self):
+        theirs = self.make_trip(rider=self.other)
+        for name in ["detail", "edit", "delete", "track"]:
+            self.assertEqual(self.client.get(reverse(f"trips:{name}", args=[theirs.pk])).status_code, 404, name)
+        self.assertEqual(self.client.post(reverse("trips:edit", args=[theirs.pk]), {"title": "Hacked"}).status_code, 404)
+        self.assertEqual(self.client.post(reverse("trips:delete", args=[theirs.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("trips:end", args=[theirs.pk])).status_code, 404)
+        theirs.refresh_from_db()
+        self.assertEqual((theirs.title, theirs.status), ("Test ride", Trip.Status.ACTIVE))
+
+    def test_admin_cannot_edit_riders_trip(self):
+        trip = self.make_trip(status=Trip.Status.COMPLETED)
+        self.client.force_login(self.admin)
+        resp = self.client.post(reverse("trips:edit", args=[trip.pk]), {"title": "Changed by admin"})
+        self.assertEqual(resp.status_code, 403)
+        self.assertTemplateUsed(resp, "403.html")
+        trip.refresh_from_db()
+        self.assertEqual(trip.title, "Test ride")
+
+    # --- Error pages and safe HTTP methods ----------------------------------
+
+    def test_unknown_trip_id_shows_custom_404(self):
+        resp = self.client.get(reverse("trips:detail", args=[999999]))
+        self.assertEqual(resp.status_code, 404)
+        self.assertTemplateUsed(resp, "404.html")
+        self.assertEqual(self.client.get("/trips/not-a-number/").status_code, 404)
+
+    def test_custom_500_page(self):
+        resp = server_error(RequestFactory().get("/"))
+        self.assertEqual(resp.status_code, 500)
+        self.assertIn("500 · Something went wrong", resp.content.decode())
+
+    def test_delete_needs_confirmation_and_post(self):
+        trip = self.make_trip(status=Trip.Status.COMPLETED)
+        resp = self.client.get(reverse("trips:delete", args=[trip.pk]))
+        self.assertTemplateUsed(resp, "trips/trip_confirm_delete.html")
+        self.assertTrue(Trip.objects.filter(pk=trip.pk).exists())  # GET only asks
+        self.assertEqual(self.client.put(reverse("trips:delete", args=[trip.pk])).status_code, 405)
+        self.assertEqual(self.client.post(reverse("trips:detail", args=[trip.pk])).status_code, 405)
+
