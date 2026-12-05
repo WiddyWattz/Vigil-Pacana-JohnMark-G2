@@ -152,8 +152,6 @@ def png(name="me.png", color="black"):
 
 
 class ProfilePhotoStorageTests(TestCase):
-    """Profile photos are kept in the database, because the live site (Vercel) has a read-only filesystem."""
-
     def setUp(self):
         self.user = User.objects.create_user("rider", "rider@example.com", "Rider-Pass-123", first_name="R", last_name="One")
         self.client.force_login(self.user)

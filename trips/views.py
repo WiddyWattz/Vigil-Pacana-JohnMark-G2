@@ -23,23 +23,21 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 def _own_trip(request, pk, lock=False):
     """
-    Fetch a trip that belongs to the logged-in rider.
-    Someone else's trip gives 404, so riders can't even tell it exists.
-    lock=True locks the row until the current transaction ends, so two requests
-    (e.g. a readings upload and "End trip") can't change the same trip at once.
+    Another rider's trip gives 404, so riders can't tell it exists.
+    lock=True locks the row until the transaction ends, so a readings upload
+    and "End trip" can't change the same trip at the same time.
     """
     trips = Trip.objects.select_for_update() if lock else Trip.objects
     return get_object_or_404(trips, pk=pk, rider=request.user)
 
 
 def _gps_allowed(request):
-    """Browsers only allow the Geolocation API on HTTPS pages or on localhost (PD2 issue ISS-01)."""
+    """Browsers only allow the Geolocation API on HTTPS pages or on localhost."""
     host, _ = split_domain_port(request.get_host())
     return request.is_secure() or host.strip("[]") in LOCAL_HOSTS
 
 
 def _viewable_trip(request, pk):
-    """Administrators may open any trip; riders only their own (others give 404)."""
     if request.user.is_admin_role:
         return get_object_or_404(Trip.objects.select_related("rider"), pk=pk)
     return _own_trip(request, pk)
@@ -59,7 +57,7 @@ def start_trip(request):
             try:
                 with transaction.atomic():
                     trip = form.save()
-            except IntegrityError:  # two "start" clicks at the same moment
+            except IntegrityError:  # two "Start" clicks at the same moment hit the DB constraint
                 messages.error(request, "You already have a trip in progress.")
                 return redirect("trips:start")
             messages.success(request, f"Trip started. Alerts will sound above {trip.speed_limit} km/h.")
@@ -85,17 +83,15 @@ def track_trip(request, pk):
 @require_POST
 def record_readings(request, pk):
     """
-    JSON endpoint the tracking page calls every few seconds:
-        POST {"readings": [{"recorded_at", "latitude", "longitude", "speed_kmh", "accuracy_m"}, ...]}
-    Every reading is validated with ReadingForm. Speed alerts are decided
-    HERE, on the server, by comparing each speed with the trip's limit.
+    POST {"readings": [{"recorded_at", "latitude", "longitude", "speed_kmh", "accuracy_m"}, ...]}
+    Called by the tracker every few seconds. The server, not the browser, decides which readings are alerts.
     """
     if not _own_trip(request, pk).is_active:
         return JsonResponse({"error": "This trip has already ended."}, status=409)
 
     try:
         payload = json.loads(request.body)
-    except ValueError:  # not JSON, or not UTF-8
+    except ValueError:  # not JSON or not UTF-8
         payload = None
     items = payload.get("readings") if isinstance(payload, dict) else None
     if not isinstance(items, list):
@@ -105,7 +101,7 @@ def record_readings(request, pk):
 
     new_alerts, saved = [], 0
     with transaction.atomic():
-        # Lock the trip, then check again: it may have been ended while this request was waiting.
+        # Check again after locking: the trip may have ended while this request waited.
         trip = _own_trip(request, pk, lock=True)
         if not trip.is_active:
             return JsonResponse({"error": "This trip has already ended."}, status=409)
@@ -115,8 +111,7 @@ def record_readings(request, pk):
         if errors:
             return JsonResponse({"error": "Invalid reading data.", "details": errors}, status=400)
 
-        # A batch re-sent after a network error must not be saved twice (see the
-        # one_reading_per_trip_timestamp constraint): skip timestamps we already have.
+        # Skip readings already saved by an earlier attempt of a re-sent batch.
         seen = set(trip.readings.filter(recorded_at__in=[f.cleaned_data["recorded_at"] for f in forms])
                    .values_list("recorded_at", flat=True))
         last_alert_at = trip.alerts.aggregate(t=Max("triggered_at"))["t"]
@@ -150,7 +145,7 @@ def record_readings(request, pk):
 def end_trip(request, pk):
     with transaction.atomic():
         trip = _own_trip(request, pk, lock=True)
-        if not trip.is_active:  # e.g. "End trip" pressed twice, or in two tabs
+        if not trip.is_active:  # "End trip" pressed twice, or in two tabs
             messages.info(request, "That trip has already ended.")
             return redirect("trips:detail", pk=trip.pk)
         if not trip.readings.exists():
@@ -162,7 +157,6 @@ def end_trip(request, pk):
 
 
 def _live_stats(trip):
-    """Running totals shown on the tracking page while the trip is in progress."""
     points = list(trip.readings.order_by("recorded_at").values_list("latitude", "longitude", "speed_kmh"))
     distance = sum(haversine_km(a[0], a[1], b[0], b[1]) for a, b in zip(points, points[1:]))
     return {
@@ -174,17 +168,9 @@ def _live_stats(trip):
     }
 
 
-# ---------------------------------------------------------------------------
-# Trip history: list (Read), detail (Read), edit (Update), delete (Delete)
-# ---------------------------------------------------------------------------
-
 @login_required
 @require_GET
 def trip_list(request):
-    """
-    Riders see only their own trips. Administrators see every rider's trips
-    and can filter by rider. Both can search by name and filter by status.
-    """
     is_admin = request.user.is_admin_role
     trips = Trip.objects.select_related("rider")
     if not is_admin:
@@ -200,8 +186,8 @@ def trip_list(request):
     if is_admin and rider_id.isdigit():
         trips = trips.filter(rider_id=int(rider_id))
 
-    # Totals are calculated separately from the alert count: joining alerts
-    # here would repeat each trip once per alert and inflate the distance sum.
+    # Alerts are counted separately: joining them here would repeat each trip
+    # once per alert and inflate the distance total.
     completed = trips.filter(status=Trip.Status.COMPLETED)
     totals = completed.aggregate(count=Count("id"), distance=Sum("distance_km"), top=Max("max_speed_kmh"))
     totals["alerts"] = SpeedAlert.objects.filter(trip__in=completed).count()
@@ -235,7 +221,6 @@ def trip_detail(request, pk):
 @login_required
 @require_http_methods(["GET", "POST"])
 def trip_edit(request, pk):
-    """Only the rider who recorded the trip may rename it or edit its notes."""
     if not request.user.is_rider:
         raise PermissionDenied("Only the rider who recorded a trip can edit it.")
     trip = _own_trip(request, pk)
@@ -252,14 +237,10 @@ def trip_edit(request, pk):
 @login_required
 @require_http_methods(["GET", "POST"])
 def trip_delete(request, pk):
-    """
-    The owner can delete (or discard an in-progress) trip; an Administrator
-    can delete any trip. Readings and alerts are removed with it (CASCADE).
-    """
     trip = _viewable_trip(request, pk)
     if request.method == "POST":
         title, owner = trip.title, trip.rider
-        with transaction.atomic():  # the trip, its readings and its alerts go together or not at all
+        with transaction.atomic():
             trip.delete()
         who = "" if owner == request.user else f" (recorded by {owner.username})"
         messages.success(request, f'Trip "{title}"{who} was deleted.')
@@ -279,7 +260,7 @@ def _downsample(points):
 
 
 def _speed_chart(readings, limit):
-    """SVG polyline points for the speed-over-time chart, plus the y position of the limit line."""
+    """SVG polyline points for the speed chart, plus the y position of the limit line."""
     if len(readings) < 2:
         return None
     speeds = [r[2] for r in _downsample(readings)]
@@ -292,7 +273,7 @@ def _speed_chart(readings, limit):
 
 
 def _route_shape(readings):
-    """Scale the GPS points into a 300x200 box to draw the route outline (no map service needed)."""
+    """Scale the GPS points into a 300x200 box to draw the route outline."""
     if len(readings) < 2:
         return None
     pts = _downsample(readings)

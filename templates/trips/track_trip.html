@@ -5,7 +5,7 @@
 {% block styles %}{{ block.super }}<link rel="stylesheet" href="{% static 'css/trips.css' %}">{% endblock %}
 
 {% block content %}
-{# Settings for static/js/trip-tracker.js are passed through data-* attributes. #}
+{# static/js/trip-tracker.js reads its settings from these data-* attributes. #}
 <div class="track-grid" id="tracker"
      data-readings-url="{% url 'trips:readings' trip.pk %}"
      data-csrf="{{ csrf_token }}"

@@ -1,9 +1,6 @@
 """
-A Django file storage that keeps uploaded files in the database (StoredFile).
-
-Used for profile photos because Vercel only allows writing to /tmp, which is
-wiped between requests. Photos are limited to 2 MB (accounts/forms.py), so
-storing them in PostgreSQL is fine for this project's size.
+File storage that keeps uploads in the database (StoredFile). Vercel only allows
+writing to /tmp, which doesn't persist, and photos are small (2 MB at most).
 """
 
 import mimetypes
@@ -15,7 +12,7 @@ from django.utils.deconstruct import deconstructible
 
 
 def _model():
-    from .models import StoredFile  # imported lazily: storages load before the app registry is ready
+    from .models import StoredFile  # lazy import: storages load before the app registry is ready
 
     return StoredFile
 
@@ -30,8 +27,7 @@ class DatabaseStorage(Storage):
         content.seek(0)
         data = b"".join(content.chunks())
         content_type = mimetypes.guess_type(name)[0] or ""
-        # Only images are ever served with their own type; anything else is a download,
-        # so an uploaded file can never be shown as an HTML page on this site.
+        # Anything that isn't an image is served as a download, so an upload can never run as a web page.
         if not content_type.startswith("image/") or content_type == "image/svg+xml":
             content_type = "application/octet-stream"
         _model().objects.create(name=name, content=data, content_type=content_type, size=len(data))

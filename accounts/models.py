@@ -2,7 +2,7 @@ from django.contrib.auth.models import AbstractUser
 from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 
-# Philippine-style mobile numbers: 09XXXXXXXXX or +639XXXXXXXXX
+# Philippine mobile numbers: 09XXXXXXXXX or +639XXXXXXXXX
 contact_number_validator = RegexValidator(
     regex=r"^(09\d{9}|\+639\d{9})$",
     message="Enter a valid mobile number, e.g. 09171234567 or +639171234567.",
@@ -10,29 +10,18 @@ contact_number_validator = RegexValidator(
 
 
 class User(AbstractUser):
-    """
-    Vigil's user account.
-
-    Extends Django's built-in AbstractUser, so we keep everything Django
-    already provides (username, password hashing, first/last name, email,
-    is_active, last_login, ...) and add the fields our project needs.
-    """
-
     class Role(models.TextChoices):
         ADMIN = "ADMIN", "Administrator"
         RIDER = "RIDER", "Rider"
 
-    # Every user has exactly one role. New sign-ups are Riders;
-    # only an Administrator can promote someone to Administrator.
     role = models.CharField(max_length=10, choices=Role.choices, default=Role.RIDER)
 
-    # Emails must be unique so two accounts can't share one address.
     email = models.EmailField("email address", unique=True)
 
     contact_number = models.CharField(max_length=13, blank=True, validators=[contact_number_validator])
     profile_photo = models.ImageField(upload_to="profile_photos/", blank=True)
 
-    # Vigil's rider-defined speed alert threshold (km/h), 60 by default.
+    # The rider's own alert threshold in km/h.
     speed_limit = models.PositiveSmallIntegerField(
         default=60, validators=[MinValueValidator(10), MaxValueValidator(200)]
     )
@@ -55,7 +44,6 @@ class User(AbstractUser):
         return ("".join(parts) or self.username[:2]).upper()
 
     def profile_completion(self):
-        """Return (percent, checklist) describing how complete the profile is."""
         checklist = [
             ("Full name", bool(self.first_name and self.last_name)),
             ("Email address", bool(self.email)),
@@ -66,7 +54,6 @@ class User(AbstractUser):
         return round(done * 100 / len(checklist)), checklist
 
     def save(self, *args, **kwargs):
-        # Superusers created with `createsuperuser` are always Administrators.
         if self.is_superuser:
             self.role = self.Role.ADMIN
         super().save(*args, **kwargs)
@@ -76,8 +63,6 @@ class User(AbstractUser):
 
 
 class LoginActivity(models.Model):
-    """One row per successful sign-in. Powers the dashboard activity charts."""
-
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="login_activity")
     timestamp = models.DateTimeField(auto_now_add=True)
     user_agent = models.CharField(max_length=255, blank=True)
@@ -91,7 +76,6 @@ class LoginActivity(models.Model):
 
     @property
     def device(self):
-        """A short, human-friendly guess at the browser/OS from the user agent."""
         ua = self.user_agent.lower()
         os_name = next((n for k, n in [("android", "Android"), ("iphone", "iPhone"), ("windows", "Windows"),
                                         ("mac os", "macOS"), ("linux", "Linux")] if k in ua), "Unknown OS")
@@ -101,12 +85,7 @@ class LoginActivity(models.Model):
 
 
 class StoredFile(models.Model):
-    """
-    An uploaded file (profile photos) kept in the database.
-
-    The live site runs on Vercel, whose filesystem is read-only, so uploads
-    can't be saved to MEDIA_ROOT. See accounts/storage.py.
-    """
+    """Uploaded files (profile photos). Vercel's filesystem is read-only, see accounts/storage.py."""
 
     name = models.CharField(max_length=255, unique=True)
     content = models.BinaryField()

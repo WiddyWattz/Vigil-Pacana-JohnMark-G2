@@ -7,16 +7,13 @@ from .models import SpeedReading, Trip
 
 
 def clean_trip_title(value):
-    """Shared rule for the trip name: 3-80 visible characters, surrounding spaces removed."""
-    title = " ".join(value.split())  # also collapses runs of spaces/tabs/newlines
+    title = " ".join(value.split())  # also collapses runs of spaces, tabs and newlines
     if len(title) < 3:
         raise forms.ValidationError("Trip name must be at least 3 characters.")
     return title
 
 
 class StartTripForm(forms.ModelForm):
-    """Shown before a ride. The speed limit is copied from the rider's profile, not typed here."""
-
     class Meta:
         model = Trip
         fields = ["title", "source"]
@@ -34,10 +31,10 @@ class StartTripForm(forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
-        # Business rule: only one trip in progress per rider (also enforced by a DB constraint).
+        # Also enforced by a database constraint; this gives a friendly error first.
         if Trip.objects.filter(rider=self.rider, status=Trip.Status.ACTIVE).exists():
             raise forms.ValidationError("You already have a trip in progress. End it before starting a new one.")
-        # Browsers only give GPS to pages opened over HTTPS or on localhost (PD2 issue ISS-01).
+        # Browsers only give GPS to pages opened over HTTPS or on localhost.
         if cleaned.get("source") == Trip.Source.GPS and not self.gps_allowed:
             self.add_error("source", "Device GPS only works when Vigil is opened over HTTPS or on localhost. "
                                      "Choose Demo, or open the site over HTTPS.")
@@ -53,11 +50,7 @@ class StartTripForm(forms.ModelForm):
 
 
 class ReadingForm(forms.ModelForm):
-    """
-    Validates ONE GPS reading sent by the browser as JSON.
-    Using a Django form means the same server-side validation rules apply
-    as for normal HTML forms (ranges come from the model validators).
-    """
+    """Validates one GPS reading from the tracker's JSON. Ranges come from the model validators."""
 
     class Meta:
         model = SpeedReading
@@ -83,8 +76,6 @@ class ReadingForm(forms.ModelForm):
 
 
 class TripEditForm(forms.ModelForm):
-    """Update: a rider can rename a trip and add notes. GPS data and stats can't be edited."""
-
     class Meta:
         model = Trip
         fields = ["title", "notes"]

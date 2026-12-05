@@ -1,13 +1,4 @@
-"""
-python manage.py seed_demo
-
-Adds sample trips so the deployed site has data to demonstrate the core feature:
-completed rides for the rider test account, plus a second sample rider so the
-Administrator's "All Trips" page shows more than one rider.
-
-Safe to run more than once: trips that already exist (same rider and name) are skipped.
-Test accounts are not created here; their passwords are set by hand (see README).
-"""
+"""Adds sample trips for the demo. Safe to run again: existing trips (same rider and name) are skipped."""
 
 import math
 import random
@@ -56,7 +47,7 @@ class Command(BaseCommand):
                       "role": User.Role.RIDER, "speed_limit": 60},
         )
         if created:
-            other.set_unusable_password()  # display data only: nobody can log in as this account
+            other.set_unusable_password()  # sample data only: nobody can log in as this account
             other.save()
         rng = random.Random(42)
         added = sum(self.add_ride(main, ride, rng) for ride in RIDES)
@@ -91,7 +82,7 @@ class Command(BaseCommand):
                                           speed_limit=trip.speed_limit)
                 last_alert = t
         trip.finish()
-        # finish() uses "now" as the end time; a sample ride ends at its last reading instead.
+        # finish() ends the trip "now"; a sample ride should end at its last reading.
         trip.ended_at = t + timedelta(seconds=5)
         trip.duration_seconds = int((trip.ended_at - trip.started_at).total_seconds())
         trip.save(update_fields=["ended_at", "duration_seconds"])

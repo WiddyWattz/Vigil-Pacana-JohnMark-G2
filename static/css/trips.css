@@ -1,5 +1,3 @@
-/* Trip tracking & history pages — same black & white card style as the dashboard template. */
-
 /* Start trip */
 .trip-start-grid { display: grid; grid-template-columns: 1fr 300px; gap: 20px; align-items: start; }
 .choice-group { border: 0; padding: 0; margin: 4px 0 16px; }
@@ -28,7 +26,7 @@
 .limit-line { text-align: center; color: #bdbdbd; margin: 6px 0 14px; }
 .limit-line b { color: #fff; }
 
-/* Over the limit: the card flips to white and the banner pulses */
+/* Over the limit */
 .gauge-card.over { background: #fff; color: #000; box-shadow: inset 0 0 0 4px #000; }
 .gauge-card.over .gauge-track { stroke: #e2e2e2; }
 .gauge-card.over .gauge-bar { stroke: #000; }
