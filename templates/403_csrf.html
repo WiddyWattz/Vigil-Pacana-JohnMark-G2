@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% load static %}
+{# Django uses this template when a form is posted without a valid CSRF token. #}
+{% block title %}Form expired{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'css/dashboard.css' %}">{% endblock %}
+{% block body_class %}dash-page{% endblock %}
+{% block body %}
+<main class="error-page">
+  <div class="card dark error-card">
+    <svg class="ico big"><use href="#i-lock"/></svg>
+    <h1>Form expired</h1>
+    <p>This form was open too long or came from another site, so it wasn't submitted. Reload the page and try again.</p>
+    <a href="/" class="btn-light">Back to Vigil</a>
+  </div>
+</main>
+{% endblock %}

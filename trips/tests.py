@@ -217,7 +217,7 @@ class TripHistoryTests(TripTestCase):
 
     def test_admin_can_delete_but_not_edit_riders_trip(self):
         self.client.force_login(self.admin)
-        self.assertEqual(self.client.get(reverse("trips:edit", args=[self.mine.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("trips:edit", args=[self.mine.pk])).status_code, 403)
         resp = self.client.post(reverse("trips:delete", args=[self.mine.pk]), follow=True)
         self.assertContains(resp, "recorded by rider")
         self.assertFalse(Trip.objects.filter(pk=self.mine.pk).exists())
