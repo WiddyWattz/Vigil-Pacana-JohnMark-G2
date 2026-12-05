@@ -24,6 +24,8 @@ class TripTestCase(TestCase):
 
     def make_trip(self, rider=None, **kw):
         rider = rider or self.rider
+        if kw.get("status") == Trip.Status.COMPLETED:
+            kw.setdefault("ended_at", timezone.now())
         return Trip.objects.create(rider=rider, title="Test ride", speed_limit=rider.speed_limit,
                                    started_at=timezone.now() - timedelta(minutes=5), **kw)
 
