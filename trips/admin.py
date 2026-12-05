@@ -14,6 +14,7 @@ class TripAdmin(admin.ModelAdmin):
     list_display = ("title", "rider", "status", "source", "started_at", "distance_km", "max_speed_kmh")
     list_filter = ("status", "source")
     search_fields = ("title", "rider__username")
+    list_select_related = ("rider",)
     inlines = [SpeedAlertInline]
 
 
@@ -21,3 +22,4 @@ class TripAdmin(admin.ModelAdmin):
 class SpeedReadingAdmin(admin.ModelAdmin):
     list_display = ("trip", "recorded_at", "speed_kmh", "latitude", "longitude")
     list_filter = ("trip__rider",)
+    list_select_related = ("trip__rider",)
