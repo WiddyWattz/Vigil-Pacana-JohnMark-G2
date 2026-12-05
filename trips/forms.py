@@ -6,6 +6,14 @@ from django.utils import timezone
 from .models import SpeedReading, Trip
 
 
+def clean_trip_title(value):
+    """Shared rule for the trip name: 3-80 visible characters, surrounding spaces removed."""
+    title = " ".join(value.split())  # also collapses runs of spaces/tabs/newlines
+    if len(title) < 3:
+        raise forms.ValidationError("Trip name must be at least 3 characters.")
+    return title
+
+
 class StartTripForm(forms.ModelForm):
     """Shown before a ride. The speed limit is copied from the rider's profile, not typed here."""
 
@@ -22,10 +30,7 @@ class StartTripForm(forms.ModelForm):
         self.fields["title"].initial = f"Ride on {timezone.localtime():%b %d, %Y}"
 
     def clean_title(self):
-        title = self.cleaned_data["title"].strip()
-        if len(title) < 3:
-            raise forms.ValidationError("Trip name must be at least 3 characters.")
-        return title
+        return clean_trip_title(self.cleaned_data["title"])
 
     def clean(self):
         cleaned = super().clean()
@@ -86,8 +91,8 @@ class TripEditForm(forms.ModelForm):
         labels = {"title": "Trip name"}
         widgets = {"notes": forms.Textarea(attrs={"rows": 4, "maxlength": 500})}
 
+    def clean_notes(self):
+        return self.cleaned_data["notes"].strip()
+
     def clean_title(self):
-        title = self.cleaned_data["title"].strip()
-        if len(title) < 3:
-            raise forms.ValidationError("Trip name must be at least 3 characters.")
-        return title
+        return clean_trip_title(self.cleaned_data["title"])

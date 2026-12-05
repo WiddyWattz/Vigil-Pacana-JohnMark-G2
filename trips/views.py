@@ -2,13 +2,14 @@ import json
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max, Q, Sum
 from django.http import JsonResponse
 from django.http.request import split_domain_port
 from django.shortcuts import get_object_or_404, redirect, render
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from accounts.decorators import role_required
 from accounts.models import User
@@ -66,6 +67,7 @@ def start_trip(request):
 
 
 @role_required(User.Role.RIDER)
+@require_GET
 def track_trip(request, pk):
     trip = _own_trip(request, pk)
     if not trip.is_active:
@@ -90,9 +92,10 @@ def record_readings(request, pk):
 
     try:
         payload = json.loads(request.body)
-        items = payload["readings"]
-        assert isinstance(items, list)
-    except (ValueError, KeyError, AssertionError):
+    except ValueError:  # not JSON, or not UTF-8
+        payload = None
+    items = payload.get("readings") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
         return JsonResponse({"error": "Expected JSON: {\"readings\": [...]}"}, status=400)
     if not 1 <= len(items) <= MAX_READINGS_PER_REQUEST:
         return JsonResponse({"error": f"Send between 1 and {MAX_READINGS_PER_REQUEST} readings."}, status=400)
@@ -128,7 +131,10 @@ def record_readings(request, pk):
 @role_required(User.Role.RIDER)
 @require_POST
 def end_trip(request, pk):
-    trip = _own_trip(request, pk, status=Trip.Status.ACTIVE)
+    trip = _own_trip(request, pk)
+    if not trip.is_active:  # e.g. "End trip" pressed twice, or in two tabs
+        messages.info(request, "That trip has already ended.")
+        return redirect("trips:detail", pk=trip.pk)
     if not trip.readings.exists():
         messages.error(request, "No GPS readings were recorded yet. Ride for a moment, or delete this trip.")
         return redirect("trips:track", pk=trip.pk)
@@ -155,6 +161,7 @@ def _live_stats(trip):
 # ---------------------------------------------------------------------------
 
 @login_required
+@require_GET
 def trip_list(request):
     """
     Riders see only their own trips. Administrators see every rider's trips
@@ -180,7 +187,7 @@ def trip_list(request):
     completed = trips.filter(status=Trip.Status.COMPLETED)
     totals = completed.aggregate(count=Count("id"), distance=Sum("distance_km"), top=Max("max_speed_kmh"))
     totals["alerts"] = SpeedAlert.objects.filter(trip__in=completed).count()
-    trips = trips.annotate(alert_count=Count("alerts"))
+    trips = trips.annotate(alert_count=Count("alerts")).order_by("-started_at", "-pk")
     return render(request, "trips/trip_list.html", {
         "active": "trips",
         "page": Paginator(trips, 10).get_page(request.GET.get("page")),
@@ -192,6 +199,7 @@ def trip_list(request):
 
 
 @login_required
+@require_GET
 def trip_detail(request, pk):
     trip = _viewable_trip(request, pk)
     readings = list(trip.readings.values_list("latitude", "longitude", "speed_kmh"))
@@ -210,6 +218,8 @@ def trip_detail(request, pk):
 @require_http_methods(["GET", "POST"])
 def trip_edit(request, pk):
     """Only the rider who recorded the trip may rename it or edit its notes."""
+    if not request.user.is_rider:
+        raise PermissionDenied("Only the rider who recorded a trip can edit it.")
     trip = _own_trip(request, pk)
     form = TripEditForm(request.POST or None, instance=trip)
     if request.method == "POST":

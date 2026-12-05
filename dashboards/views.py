@@ -8,7 +8,7 @@ from django.db.models.functions import TruncDate
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from accounts.decorators import role_required
 from accounts.models import LoginActivity, User
@@ -73,6 +73,7 @@ def _ring(percent):
 
 
 @login_required
+@require_GET
 def home(request):
     """Send each user to the dashboard for their role (used right after login)."""
     if request.user.role == User.Role.ADMIN:
@@ -81,6 +82,7 @@ def home(request):
 
 
 @role_required(User.Role.RIDER)
+@require_GET
 def rider_dashboard(request):
     user = request.user
     percent, checklist = user.profile_completion()
@@ -107,6 +109,7 @@ def rider_dashboard(request):
 
 
 @role_required(User.Role.ADMIN)
+@require_GET
 def admin_dashboard(request):
     users = User.objects.all()
     total = users.count()
@@ -147,6 +150,7 @@ def admin_dashboard(request):
 
 
 @role_required(User.Role.ADMIN)
+@require_GET
 def manage_users(request):
     """Administrator-only list of all accounts with search and role filter."""
     q = request.GET.get("q", "").strip()

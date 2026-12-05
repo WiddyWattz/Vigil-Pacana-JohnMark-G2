@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% load static %}
+{# Shown instead of Django's debug page when DEBUG=False. Rendered without request context, so it only uses plain links. #}
+{% block title %}Server error{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'css/dashboard.css' %}">{% endblock %}
+{% block body_class %}dash-page{% endblock %}
+{% block body %}
+<main class="error-page">
+  <div class="card dark error-card">
+    <svg class="ico big"><use href="#i-alert"/></svg>
+    <h1>500 · Something went wrong</h1>
+    <p>We couldn't complete that request because of a problem on our side. Please try again in a moment.</p>
+    <a href="/" class="btn-light">Back to Vigil</a>
+  </div>
+</main>
+{% endblock %}
