@@ -34,7 +34,7 @@ class TripTestCase(TestCase):
 
 class StartTripTests(TripTestCase):
     def test_start_trip_copies_speed_limit_and_redirects_to_tracking(self):
-        resp = self.client.post(reverse("trips:start"), {"title": "Morning ride", "source": "GPS"})
+        resp = self.client.post(reverse("trips:start"), {"title": "Morning ride", "source": "GPS"}, secure=True)
         trip = Trip.objects.get()
         self.assertRedirects(resp, reverse("trips:track", args=[trip.pk]))
         self.assertEqual((trip.rider, trip.speed_limit, trip.status), (self.rider, 60, Trip.Status.ACTIVE))

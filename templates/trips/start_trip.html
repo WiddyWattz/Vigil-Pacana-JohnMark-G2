@@ -18,7 +18,7 @@
         <label class="choice">
           {{ choice.tag }}
           <span><b>{{ choice.choice_label }}</b>
-            <small>{% if choice.data.value == "GPS" %}Uses your phone's GPS. Allow location access when the browser asks.{% else %}For demos on a laptop with no GPS: plays a sample ride around Cebu IT Park. Saved and labeled as simulated.{% endif %}</small>
+            <small>{% if choice.data.value == "GPS" %}Uses your phone's GPS. Allow location access when the browser asks.{% if not gps_allowed %} <b>Not available here:</b> browsers only allow GPS over HTTPS or on localhost.{% endif %}{% else %}For demos on a laptop with no GPS: plays a sample ride around Cebu IT Park. Saved and labeled as simulated.{% endif %}</small>
           </span>
         </label>
         {% endfor %}

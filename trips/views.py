@@ -6,6 +6,7 @@ from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max, Q, Sum
 from django.http import JsonResponse
+from django.http.request import split_domain_port
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods, require_POST
 
@@ -16,6 +17,7 @@ from .forms import ReadingForm, StartTripForm, TripEditForm
 from .models import SpeedAlert, SpeedReading, Trip, haversine_km
 
 MAX_READINGS_PER_REQUEST = 60
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def _own_trip(request, pk, **filters):
@@ -24,6 +26,12 @@ def _own_trip(request, pk, **filters):
     Someone else's trip gives 404, so riders can't even tell it exists.
     """
     return get_object_or_404(Trip, pk=pk, rider=request.user, **filters)
+
+
+def _gps_allowed(request):
+    """Browsers only allow the Geolocation API on HTTPS pages or on localhost (PD2 issue ISS-01)."""
+    host, _ = split_domain_port(request.get_host())
+    return request.is_secure() or host.strip("[]") in LOCAL_HOSTS
 
 
 def _viewable_trip(request, pk):
@@ -41,7 +49,7 @@ def start_trip(request):
         messages.info(request, "You already have a trip in progress.")
         return redirect("trips:track", pk=active.pk)
 
-    form = StartTripForm(request.POST or None, rider=request.user)
+    form = StartTripForm(request.POST or None, rider=request.user, gps_allowed=_gps_allowed(request))
     if request.method == "POST":
         if form.is_valid():
             try:
@@ -52,7 +60,9 @@ def start_trip(request):
             messages.success(request, f"Trip started. Alerts will sound above {trip.speed_limit} km/h.")
             return redirect("trips:track", pk=trip.pk)
         messages.error(request, "Please correct the errors below.")
-    return render(request, "trips/start_trip.html", {"form": form, "active": "start_trip"})
+    return render(request, "trips/start_trip.html", {
+        "form": form, "active": "start_trip", "gps_allowed": _gps_allowed(request),
+    })
 
 
 @role_required(User.Role.RIDER)
@@ -100,10 +110,11 @@ def record_readings(request, pk):
             reading.trip = trip
             reading.save()
             over_limit = reading.speed_kmh > trip.speed_limit
+            reliable = reading.accuracy_m is None or reading.accuracy_m <= SpeedAlert.MAX_ACCURACY_M
             cooled_down = last_alert_at is None or (
                 (reading.recorded_at - last_alert_at).total_seconds() >= SpeedAlert.COOLDOWN_SECONDS
             )
-            if over_limit and cooled_down:
+            if over_limit and reliable and cooled_down:
                 alert = SpeedAlert.objects.create(
                     trip=trip, reading=reading, triggered_at=reading.recorded_at,
                     speed_kmh=reading.speed_kmh, speed_limit=trip.speed_limit,
