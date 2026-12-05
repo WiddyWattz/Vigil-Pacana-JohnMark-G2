@@ -1,8 +1,14 @@
+import io
+
 from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
+from PIL import Image
 
-from .models import LoginActivity
+from .models import LoginActivity, StoredFile
+from .storage import DatabaseStorage
 
 User = get_user_model()
 
@@ -137,3 +143,51 @@ class ProfileTests(TestCase):
         self.assertRedirects(resp, reverse("accounts:profile"))
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password("Brand-New-Pass-9"))
+
+
+def png(name="me.png", color="black"):
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color).save(buf, "PNG")
+    return SimpleUploadedFile(name, buf.getvalue(), content_type="image/png")
+
+
+class ProfilePhotoStorageTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("rider", "rider@example.com", "Rider-Pass-123", first_name="R", last_name="One")
+        self.client.force_login(self.user)
+
+    def upload(self, photo):
+        return self.client.post(reverse("accounts:profile"), {
+            "first_name": "R", "last_name": "One", "username": "rider", "email": "rider@example.com",
+            "speed_limit": 60, "profile_photo": photo}, follow=True)
+
+    def test_uploaded_photo_is_stored_in_database_and_served(self):
+        self.assertContains(self.upload(png()), "Your profile has been updated.")
+        self.user.refresh_from_db()
+        stored = StoredFile.objects.get(name=self.user.profile_photo.name)
+        self.assertEqual(stored.content_type, "image/png")
+        resp = self.client.get(self.user.profile_photo.url)
+        self.assertEqual((resp.status_code, resp["Content-Type"]), (200, "image/png"))
+        self.assertEqual(resp.content, bytes(stored.content))
+
+    def test_replacing_photo_deletes_the_old_one(self):
+        self.upload(png("one.png"))
+        self.upload(png("two.png", "white"))
+        self.user.refresh_from_db()
+        self.assertEqual(list(StoredFile.objects.values_list("name", flat=True)), [self.user.profile_photo.name])
+
+    def test_photos_require_login_and_unknown_names_give_404(self):
+        self.upload(png())
+        self.user.refresh_from_db()
+        url = self.user.profile_photo.url
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get("/media/profile_photos/missing.png").status_code, 404)
+
+    def test_non_image_files_are_never_served_as_web_pages(self):
+        name = DatabaseStorage().save("profile_photos/evil.html", ContentFile(b"<script>alert(1)</script>"))
+        resp = self.client.get(reverse("media", args=[name]))
+        self.assertEqual(resp["Content-Type"], "application/octet-stream")
+        self.assertEqual(resp["Content-Disposition"], "attachment")
+

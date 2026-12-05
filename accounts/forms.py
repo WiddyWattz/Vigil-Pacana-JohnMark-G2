@@ -1,17 +1,10 @@
-"""
-Forms for the account feature.
-
-All validation here runs on the server, so it still applies even if
-someone bypasses the HTML `required` attributes in the browser.
-"""
-
 from django import forms
 from django.contrib.auth import password_validation
 from django.contrib.auth.forms import AuthenticationForm, PasswordChangeForm
 
 from .models import User
 
-MAX_PHOTO_BYTES = 2 * 1024 * 1024  # 2 MB
+MAX_PHOTO_BYTES = 2 * 1024 * 1024
 
 
 def _clean_unique(form, field, message):
@@ -26,7 +19,7 @@ def _clean_unique(form, field, message):
 
 
 class RegistrationForm(forms.ModelForm):
-    """Sign-up form. New accounts always get the Rider role (set in the model default)."""
+    """New accounts always get the Rider role (the model default); role is not a form field."""
 
     password1 = forms.CharField(label="Password", strip=False, widget=forms.PasswordInput)
     password2 = forms.CharField(label="Confirm Password", strip=False, widget=forms.PasswordInput)
@@ -37,7 +30,7 @@ class RegistrationForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Make the name and email fields required (they are optional on AbstractUser).
+        # Optional on AbstractUser, required for Vigil.
         for name in ("first_name", "last_name", "email"):
             self.fields[name].required = True
 
@@ -53,7 +46,6 @@ class RegistrationForm(forms.ModelForm):
         if p1 and p2 and p1 != p2:
             self.add_error("password2", "Passwords do not match.")
         elif p1:
-            # Run Django's password validators (length, common passwords, ...).
             try:
                 password_validation.validate_password(p1, self.instance)
             except forms.ValidationError as e:
@@ -62,7 +54,6 @@ class RegistrationForm(forms.ModelForm):
 
     def save(self, commit=True):
         user = super().save(commit=False)
-        # set_password() hashes the password; the plain text is never stored.
         user.set_password(self.cleaned_data["password1"])
         if commit:
             user.save()
@@ -70,8 +61,6 @@ class RegistrationForm(forms.ModelForm):
 
 
 class LoginForm(AuthenticationForm):
-    """Django's built-in login form with a clearer error message."""
-
     error_messages = {
         **AuthenticationForm.error_messages,
         "invalid_login": "Invalid username or password. Please try again.",
@@ -79,7 +68,7 @@ class LoginForm(AuthenticationForm):
 
 
 class ProfileForm(forms.ModelForm):
-    """Lets a user edit their own profile. Role is deliberately NOT editable here."""
+    """Role is deliberately not a field here, so users can't promote themselves."""
 
     class Meta:
         model = User
@@ -106,4 +95,4 @@ class ProfileForm(forms.ModelForm):
 
 
 class StyledPasswordChangeForm(PasswordChangeForm):
-    """Django's password change form (checks the old password, validates and hashes the new one)."""
+    pass

@@ -2,15 +2,16 @@ from django.contrib import messages
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
-from django.shortcuts import redirect, render
-from django.views.decorators.http import require_http_methods
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_GET, require_http_methods
 
 from .forms import LoginForm, ProfileForm, RegistrationForm, StyledPasswordChangeForm
+from .models import StoredFile
 
 
 @require_http_methods(["GET", "POST"])
 def register(request):
-    """Create a new Rider account, then send the user to the login page."""
     if request.user.is_authenticated:
         return redirect("dashboards:home")
 
@@ -25,12 +26,6 @@ def register(request):
 
 
 class LoginView(auth_views.LoginView):
-    """
-    Uses Django's built-in LoginView (authenticate + login + session).
-    After login, LOGIN_REDIRECT_URL sends the user to dashboards:home,
-    which picks the dashboard for their role.
-    """
-
     template_name = "accounts/login.html"
     authentication_form = LoginForm
     redirect_authenticated_user = True
@@ -41,8 +36,6 @@ class LoginView(auth_views.LoginView):
 
 
 class LogoutView(auth_views.LogoutView):
-    """Built-in LogoutView: only accepts POST and flushes the whole session."""
-
     def post(self, request, *args, **kwargs):
         response = super().post(request, *args, **kwargs)
         messages.info(request, "You have been logged out.")
@@ -52,20 +45,18 @@ class LogoutView(auth_views.LogoutView):
 @login_required
 @require_http_methods(["GET", "POST"])
 def profile(request):
-    """
-    View and edit the logged-in user's own profile.
-
-    There is no user id in the URL: the form is always bound to
-    request.user, so a user can never open or edit someone else's profile.
-    """
+    """No user ID in the URL: the form always edits request.user, so nobody can edit another profile."""
     if request.method == "POST":
+        old_photo = request.user.profile_photo.name
         form = ProfileForm(request.POST, request.FILES, instance=request.user)
         if form.is_valid():
-            form.save()
+            user = form.save()
+            if old_photo and old_photo != user.profile_photo.name:
+                StoredFile.objects.filter(name=old_photo).delete()
             messages.success(request, "Your profile has been updated.")
             return redirect("accounts:profile")
         messages.error(request, "Please correct the errors below.")
-        request.user.refresh_from_db()  # don't show half-applied invalid values in the sidebar/header
+        request.user.refresh_from_db()  # undo invalid values the form already applied to request.user
     else:
         form = ProfileForm(instance=request.user)
 
@@ -85,8 +76,21 @@ def change_password(request):
     if request.method == "POST":
         if form.is_valid():
             user = form.save()
-            update_session_auth_hash(request, user)  # keep the user logged in after the change
+            update_session_auth_hash(request, user)  # otherwise the password change logs the user out
             messages.success(request, "Your password has been changed.")
             return redirect("accounts:profile")
         messages.error(request, "Please correct the errors below.")
     return render(request, "accounts/change_password.html", {"form": form, "active": "password"})
+
+
+@login_required
+@require_GET
+def media_file(request, name):
+    stored = get_object_or_404(StoredFile, name=name)
+    response = HttpResponse(bytes(stored.content), content_type=stored.content_type)
+    response["Content-Length"] = stored.size
+    response["Cache-Control"] = "private, max-age=86400"
+    if not stored.content_type.startswith("image/"):
+        response["Content-Disposition"] = "attachment"
+    return response
+

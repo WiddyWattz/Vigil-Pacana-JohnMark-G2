@@ -1,13 +1,6 @@
 /*
- * Vigil trip tracker (runs on the "tracking" page).
- *
- * 1. Gets the rider's position and speed from the browser's Geolocation API
- *    (or from a simulated demo ride when the trip source is SIMULATED).
- * 2. Warns the rider immediately with a beep + vibration when the speed is over the limit.
- * 3. Every few seconds, sends the collected readings to Django as JSON.
- *    Django validates and saves them and decides which ones count as SpeedAlerts.
- * 4. Keeps the screen awake while tracking and saves readings when the page is hidden,
- *    so locking the phone doesn't silently lose data (PD2 issue ISS-02).
+ * Trip tracking page: reads GPS (or a simulated demo ride), warns the rider above the limit,
+ * and sends readings to Django in batches. Django validates them and decides the saved alerts.
  */
 (() => {
   const root = document.getElementById("tracker");
@@ -18,21 +11,20 @@
   const URL = root.dataset.readingsUrl;
   const CSRF = root.dataset.csrf;
   const FLUSH_EVERY_MS = 3000;
-  const MAX_ACCURACY_M = 100; // same threshold as SpeedAlert.MAX_ACCURACY_M on the server (ISS-03)
+  const MAX_ACCURACY_M = 100; // keep in sync with SpeedAlert.MAX_ACCURACY_M on the server
   const GAUGE_MAX = Math.max(120, LIMIT * 2); // km/h at the end of the gauge arc
 
   const $ = (id) => document.getElementById(id);
-  const queue = [];          // readings waiting to be sent
-  let last = null;           // previous position (to compute speed when the GPS gives none)
+  const queue = [];          // readings not sent yet
+  let last = null;           // previous point, to compute speed when the GPS gives none
   let running = false;
   let watchId = null;
   let simTimer = null;
   let lastBeep = 0;
   let audio = null;
   let wakeLock = null;
-  let ended = false;         // the server says this trip is already over
+  let ended = false;         // the server reported the trip as ended
 
-  // ---- UI helpers -------------------------------------------------------
   const status = (text) => { $("gps-status").textContent = text; };
   const showError = (text) => { $("tracker-error").textContent = text || ""; };
 
@@ -46,7 +38,6 @@
   }
 
   function placeLimitTick() {
-    // Rotate the small tick on the gauge to where the speed limit is.
     const angle = Math.PI * (1 - Math.min(LIMIT / GAUGE_MAX, 1));
     const cx = 110, cy = 115, r1 = 80, r2 = 100;
     const line = $("gauge-limit");
@@ -54,7 +45,6 @@
     line.setAttribute("x2", cx + r2 * Math.cos(angle)); line.setAttribute("y2", cy - r2 * Math.sin(angle));
   }
 
-  // Sound + vibration, at most once every 3 seconds.
   function warn() {
     const now = Date.now();
     if (now - lastBeep < 3000) return;
@@ -69,7 +59,6 @@
     osc.start(); osc.stop(audio.currentTime + 0.6);
   }
 
-  // ---- Collecting readings ---------------------------------------------
   function distanceKm(a, b) {
     const R = 6371, rad = (d) => (d * Math.PI) / 180;
     const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
@@ -80,7 +69,6 @@
   function addReading(lat, lon, speedKmh, accuracy, time) {
     const point = { lat, lon, time };
     if (speedKmh == null && last) {
-      // GPS gave no speed: compute it from the distance since the previous point.
       const hours = (time - last.time) / 3600000;
       speedKmh = hours > 0 ? distanceKm(last, point) / hours : 0;
     }
@@ -99,7 +87,7 @@
   function onPosition(pos) {
     const c = pos.coords;
     if (c.accuracy > MAX_ACCURACY_M) {
-      // Wi-Fi / cell-tower estimates (laptops, indoors) jump around and give fake speeds (ISS-03).
+      // Wi-Fi / cell-tower estimates (laptops, indoors) jump around and give fake speeds.
       status(`Weak GPS signal (±${Math.round(c.accuracy)} m)`);
       showError("Waiting for a precise GPS fix. On a laptop without GPS, use a Demo trip instead.");
       return;
@@ -116,14 +104,14 @@
     status(err.code === 3 ? "Searching…" : "GPS error");
   }
 
-  // Demo ride: a loop near Cebu IT Park with a speed profile that goes over 60 km/h.
+  // Demo ride near Cebu IT Park; its speed profile goes over 60 km/h.
   function startSimulation() {
     const profile = [0, 8, 18, 28, 36, 42, 45, 46, 48, 50, 54, 58, 62, 66, 70, 72, 71, 68, 63, 57, 50, 45, 44, 47, 52, 58, 64, 69, 66, 59, 50, 40, 30, 20, 10, 4];
     let i = 0, lat = 10.3299, lon = 123.9056, heading = 45;
     status("Demo ride (simulated GPS)");
     simTimer = setInterval(() => {
       const speed = profile[i % profile.length] + (Math.random() * 2 - 1);
-      const metres = Math.max(speed, 0) / 3.6;                // distance in 1 second
+      const metres = Math.max(speed, 0) / 3.6;                // metres covered in 1 second
       heading += (Math.random() * 16 - 8);
       lat += (metres * Math.cos((heading * Math.PI) / 180)) / 111320;
       lon += (metres * Math.sin((heading * Math.PI) / 180)) / (111320 * Math.cos((lat * Math.PI) / 180));
@@ -132,7 +120,6 @@
     }, 1000);
   }
 
-  // ---- Sending readings to Django --------------------------------------
   async function flush() {
     if (!queue.length || ended) return true;
     const batch = queue.splice(0, 60);
@@ -142,7 +129,7 @@
         headers: { "Content-Type": "application/json", "X-CSRFToken": CSRF },
         body: JSON.stringify({ readings: batch }),
         credentials: "same-origin",
-        keepalive: true, // lets the request finish even if the page is being hidden or closed
+        keepalive: true, // lets the request finish even if the page is hidden or closed
       });
       if (res.redirected || !(res.headers.get("Content-Type") || "").includes("json")) {
         throw new Error("your session expired, please log in again");
@@ -158,7 +145,7 @@
       data.new_alerts.forEach(logAlert);
       return true;
     } catch (e) {
-      queue.unshift(...batch); // keep them and retry on the next flush
+      queue.unshift(...batch); // retry on the next flush
       showError(`Couldn't save readings (${e.message}). Retrying…`);
       return false;
     }
@@ -180,28 +167,26 @@
     list.prepend(li);
   }
 
-  // ---- Screen wake lock (ISS-02) ---------------------------------------
-  // Browsers pause GPS for pages in the background, so keep the screen on while riding.
+  // Browsers pause GPS for background pages, so keep the screen on while riding.
   async function keepAwake() {
     if (!("wakeLock" in navigator) || wakeLock) return;
     try {
       wakeLock = await navigator.wakeLock.request("screen");
       wakeLock.addEventListener("release", () => { wakeLock = null; });
     } catch (e) {
-      /* not allowed (e.g. battery saver): tracking still works while the screen is on */
+      /* refused (e.g. battery saver): tracking still works while the screen is on */
     }
   }
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
-      flush(); // save what we have before the browser pauses the page
+      flush(); // send what we have before the browser pauses the page
     } else if (running) {
-      keepAwake(); // the lock is released automatically when the page is hidden
+      keepAwake(); // the browser drops the lock when the page is hidden
       status("Resumed. Readings while the screen was off were not recorded.");
     }
   });
 
-  // ---- Start / pause / end ---------------------------------------------
   function stopForGood(message) {
     if (running) pause();
     ended = true;
@@ -213,11 +198,10 @@
   function start() {
     if (ended) return;
     if (SOURCE !== "SIMULATED" && !window.isSecureContext) {
-      // Browsers block GPS on plain http:// pages except localhost (ISS-01).
       showError("GPS needs a secure (https://) connection. Open Vigil over HTTPS, or start a Demo trip.");
       return;
     }
-    // Creating the AudioContext inside the click lets the browser play alert sounds later.
+    // Browsers only allow audio that was started from a user action, so create it on this click.
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
     running = true;
     keepAwake();
@@ -245,7 +229,6 @@
 
   $("btn-track").addEventListener("click", () => (running ? pause() : start()));
 
-  // Save any unsent readings before ending the trip.
   $("end-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (running) pause();

@@ -14,7 +14,7 @@ from accounts.decorators import role_required
 from accounts.models import LoginActivity, User
 from trips.models import SpeedAlert, Trip
 
-CHART_W, CHART_H = 300, 120  # size of the SVG drawing area in the "Weekly activity" card
+CHART_W, CHART_H = 300, 120  # SVG drawing area of the weekly chart
 
 
 def _last_7_days():
@@ -23,7 +23,7 @@ def _last_7_days():
 
 
 def _daily_counts(queryset, date_field):
-    """Count rows per day for the last 7 days -> list of 7 integers (oldest first)."""
+    """Rows per day for the last 7 days, oldest first."""
     days = _last_7_days()
     rows = (
         queryset.filter(**{f"{date_field}__date__gte": days[0]})
@@ -36,10 +36,7 @@ def _daily_counts(queryset, date_field):
 
 
 def _chart(series_list):
-    """
-    Turn lists of daily counts into SVG polyline points so the template can
-    draw the weekly line chart without any JavaScript chart library.
-    """
+    """Turn daily counts into SVG polyline points, so the chart needs no JavaScript library."""
     peak = max([max(s) for s in series_list] + [1])
     step = CHART_W / 6
     lines = []
@@ -67,7 +64,7 @@ def _pct(part, whole):
 
 
 def _ring(percent):
-    """Values for an SVG progress ring (circle radius 40)."""
+    """Stroke values for an SVG progress ring of radius 40."""
     circumference = 251.33  # 2 * pi * 40
     return {"percent": percent, "dash": round(circumference * percent / 100, 2), "circ": circumference}
 
@@ -75,7 +72,6 @@ def _ring(percent):
 @login_required
 @require_GET
 def home(request):
-    """Send each user to the dashboard for their role (used right after login)."""
     if request.user.role == User.Role.ADMIN:
         return redirect("dashboards:admin_dashboard")
     return redirect("dashboards:rider_dashboard")
@@ -152,7 +148,6 @@ def admin_dashboard(request):
 @role_required(User.Role.ADMIN)
 @require_GET
 def manage_users(request):
-    """Administrator-only list of all accounts with search and role filter."""
     q = request.GET.get("q", "").strip()
     role = request.GET.get("role", "")
     users = User.objects.order_by("-date_joined")
@@ -175,10 +170,9 @@ def manage_users(request):
 @require_POST
 @role_required(User.Role.ADMIN)
 def update_user(request, pk):
-    """Change another user's role or active status (POST only, CSRF-protected)."""
     target = get_object_or_404(User, pk=pk)
     back = request.POST.get("next", "")
-    # Only redirect back to a page on this site (prevents open redirects).
+    # Only redirect back to this site, so "next" can't be used for an open redirect.
     if not url_has_allowed_host_and_scheme(back, allowed_hosts={request.get_host()}):
         back = "dashboards:manage_users"
 

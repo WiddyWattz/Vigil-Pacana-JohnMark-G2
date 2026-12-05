@@ -12,7 +12,6 @@
 {% block content %}
 <div class="grid">
 
-  {# Black "Over all information" card #}
   <section class="card dark overview">
     <div class="card-head"><h2>Account overview</h2>
       <a href="{% url 'accounts:profile' %}" class="icon-link" aria-label="Open profile"><svg class="ico"><use href="#i-arrow"/></svg></a>
@@ -32,7 +31,6 @@
 
   {% include "partials/weekly_chart.html" with title="Weekly activity" %}
 
-  {# White "Month Progress" card #}
   <section class="card progress">
     <div class="card-head"><h2>Profile Progress</h2><svg class="ico muted"><use href="#i-chart"/></svg></div>
     <p class="sub"><b>{{ ring.percent }}%</b> of your profile is complete</p>
@@ -49,7 +47,6 @@
     </div>
   </section>
 
-  {# "Month Goal's" checklist card #}
   <section class="card goals">
     <div class="card-head">
       <h2>Profile Checklist</h2>
@@ -63,7 +60,6 @@
     </ul>
   </section>
 
-  {# "Task in process" cards -> recent trips #}
   <section class="tasks">
     <div class="tasks-head"><h2>Recent trips ({{ recent_trips|length }})</h2>
       <a href="{% url 'trips:list' %}" class="archive">Trip history <svg class="ico"><use href="#i-arrow"/></svg></a>
@@ -88,7 +84,6 @@
     </div>
   </section>
 
-  {# "Last project's" black cards #}
   <section class="projects">
     <h2 class="section-title">Account summary</h2>
     <div class="project-row">

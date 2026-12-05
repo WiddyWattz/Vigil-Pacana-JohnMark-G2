@@ -1,8 +1,8 @@
-from django.conf import settings
-from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import RedirectView
+
+from accounts.views import media_file
 
 urlpatterns = [
     path("", RedirectView.as_view(pattern_name="dashboards:home", permanent=False)),
@@ -10,8 +10,6 @@ urlpatterns = [
     path("dashboard/", include("dashboards.urls")),
     path("trips/", include("trips.urls")),
     path("django-admin/", admin.site.urls),  # Django's built-in admin site
+    # Uploaded profile photos, stored in the database (accounts/storage.py)
+    path("media/<path:name>", media_file, name="media"),
 ]
-
-# Serve uploaded profile photos during development.
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

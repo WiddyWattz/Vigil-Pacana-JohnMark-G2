@@ -1,4 +1,3 @@
-/* Shared basics: reset, font, icons, toast messages. Black & white only. */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; }
 body {

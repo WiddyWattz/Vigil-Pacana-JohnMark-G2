@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% load static %}
-{# Shown for malformed requests (e.g. a bad Host header) when DEBUG=False. #}
 {% block title %}Bad request{% endblock %}
 {% block styles %}<link rel="stylesheet" href="{% static 'css/dashboard.css' %}">{% endblock %}
 {% block body_class %}dash-page{% endblock %}

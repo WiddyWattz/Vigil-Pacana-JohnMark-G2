@@ -386,3 +386,22 @@ class HardeningTests(TripTestCase):
         self.assertEqual(self.client.put(reverse("trips:delete", args=[trip.pk])).status_code, 405)
         self.assertEqual(self.client.post(reverse("trips:detail", args=[trip.pk])).status_code, 405)
 
+
+
+class SeedDemoTests(TripTestCase):
+    def test_seed_demo_adds_sample_trips_once(self):
+        from django.core.management import call_command
+        from io import StringIO
+
+        self.rider.username = "rider_test"
+        self.rider.save()
+        call_command("seed_demo", stdout=StringIO())
+        mine = Trip.objects.filter(rider=self.rider)
+        self.assertEqual(mine.count(), 5)
+        self.assertTrue(all(t.status == Trip.Status.COMPLETED and t.ended_at > t.started_at for t in mine))
+        self.assertTrue(SpeedAlert.objects.filter(trip__rider=self.rider).exists())
+        sample = User.objects.get(username="sample_rider")
+        self.assertFalse(sample.has_usable_password())
+        total = Trip.objects.count()
+        call_command("seed_demo", stdout=StringIO())  # running again adds nothing
+        self.assertEqual(Trip.objects.count(), total)

@@ -1,4 +1,4 @@
-{# Renders one form field with the auth/profile styling. Usage: {% include "partials/field.html" with field=form.email placeholder="Enter Email" %} #}
+{# Usage: {% include "partials/field.html" with field=form.email placeholder="Enter Email" %} #}
 <div class="field{% if field.errors %} has-error{% endif %}">
   <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %}<span class="req" aria-hidden="true">*</span>{% endif %}</label>
   <input type="{{ type|default:field.field.widget.input_type }}" name="{{ field.html_name }}" id="{{ field.id_for_label }}"

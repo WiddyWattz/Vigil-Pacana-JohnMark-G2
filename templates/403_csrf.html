@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% load static %}
-{# Django uses this template when a form is posted without a valid CSRF token. #}
+{# Django's name for the CSRF failure page. #}
 {% block title %}Form expired{% endblock %}
 {% block styles %}<link rel="stylesheet" href="{% static 'css/dashboard.css' %}">{% endblock %}
 {% block body_class %}dash-page{% endblock %}
