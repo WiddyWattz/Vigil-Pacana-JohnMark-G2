@@ -15,8 +15,9 @@ class StartTripForm(forms.ModelForm):
         labels = {"title": "Trip name", "source": "Location source"}
         widgets = {"source": forms.RadioSelect}
 
-    def __init__(self, *args, rider, **kwargs):
+    def __init__(self, *args, rider, gps_allowed=True, **kwargs):
         self.rider = rider
+        self.gps_allowed = gps_allowed
         super().__init__(*args, **kwargs)
         self.fields["title"].initial = f"Ride on {timezone.localtime():%b %d, %Y}"
 
@@ -31,6 +32,10 @@ class StartTripForm(forms.ModelForm):
         # Business rule: only one trip in progress per rider (also enforced by a DB constraint).
         if Trip.objects.filter(rider=self.rider, status=Trip.Status.ACTIVE).exists():
             raise forms.ValidationError("You already have a trip in progress. End it before starting a new one.")
+        # Browsers only give GPS to pages opened over HTTPS or on localhost (PD2 issue ISS-01).
+        if cleaned.get("source") == Trip.Source.GPS and not self.gps_allowed:
+            self.add_error("source", "Device GPS only works when Vigil is opened over HTTPS or on localhost. "
+                                     "Choose Demo, or open the site over HTTPS.")
         return cleaned
 
     def save(self, commit=True):

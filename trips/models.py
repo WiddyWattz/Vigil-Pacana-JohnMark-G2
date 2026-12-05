@@ -116,6 +116,9 @@ class SpeedAlert(models.Model):
     """Saved every time the rider goes over their speed limit (at most one per cooldown period)."""
 
     COOLDOWN_SECONDS = 10
+    # Readings less accurate than this (e.g. a laptop's Wi-Fi location estimate) are
+    # saved but never raise an alert, because their speed is unreliable (PD2 issue ISS-03).
+    MAX_ACCURACY_M = 100
 
     trip = models.ForeignKey(Trip, on_delete=models.CASCADE, related_name="alerts")
     reading = models.OneToOneField(SpeedReading, on_delete=models.CASCADE, related_name="alert")

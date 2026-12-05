@@ -6,6 +6,8 @@
  * 2. Warns the rider immediately with a beep + vibration when the speed is over the limit.
  * 3. Every few seconds, sends the collected readings to Django as JSON.
  *    Django validates and saves them and decides which ones count as SpeedAlerts.
+ * 4. Keeps the screen awake while tracking and saves readings when the page is hidden,
+ *    so locking the phone doesn't silently lose data (PD2 issue ISS-02).
  */
 (() => {
   const root = document.getElementById("tracker");
@@ -16,6 +18,7 @@
   const URL = root.dataset.readingsUrl;
   const CSRF = root.dataset.csrf;
   const FLUSH_EVERY_MS = 3000;
+  const MAX_ACCURACY_M = 100; // same threshold as SpeedAlert.MAX_ACCURACY_M on the server (ISS-03)
   const GAUGE_MAX = Math.max(120, LIMIT * 2); // km/h at the end of the gauge arc
 
   const $ = (id) => document.getElementById(id);
@@ -26,6 +29,8 @@
   let simTimer = null;
   let lastBeep = 0;
   let audio = null;
+  let wakeLock = null;
+  let ended = false;         // the server says this trip is already over
 
   // ---- UI helpers -------------------------------------------------------
   const status = (text) => { $("gps-status").textContent = text; };
@@ -93,8 +98,15 @@
 
   function onPosition(pos) {
     const c = pos.coords;
+    if (c.accuracy > MAX_ACCURACY_M) {
+      // Wi-Fi / cell-tower estimates (laptops, indoors) jump around and give fake speeds (ISS-03).
+      status(`Weak GPS signal (±${Math.round(c.accuracy)} m)`);
+      showError("Waiting for a precise GPS fix. On a laptop without GPS, use a Demo trip instead.");
+      return;
+    }
     const speed = c.speed == null || Number.isNaN(c.speed) ? null : c.speed * 3.6; // m/s -> km/h
     status(`GPS active (±${Math.round(c.accuracy)} m)`);
+    showError("");
     addReading(c.latitude, c.longitude, speed, c.accuracy, pos.timestamp);
   }
 
@@ -122,7 +134,7 @@
 
   // ---- Sending readings to Django --------------------------------------
   async function flush() {
-    if (!queue.length) return true;
+    if (!queue.length || ended) return true;
     const batch = queue.splice(0, 60);
     try {
       const res = await fetch(URL, {
@@ -130,10 +142,15 @@
         headers: { "Content-Type": "application/json", "X-CSRFToken": CSRF },
         body: JSON.stringify({ readings: batch }),
         credentials: "same-origin",
+        keepalive: true, // lets the request finish even if the page is being hidden or closed
       });
+      if (res.redirected || !(res.headers.get("Content-Type") || "").includes("json")) {
+        throw new Error("your session expired, please log in again");
+      }
       const data = await res.json();
       if (!res.ok) {
         if (res.status === 400) { showError(data.error || "Some readings were rejected."); return true; } // drop bad data
+        if (res.status === 409 || res.status === 404) { stopForGood(data.error || "This trip is no longer active."); return true; }
         throw new Error(data.error || `Server error ${res.status}`);
       }
       showError("");
@@ -163,11 +180,47 @@
     list.prepend(li);
   }
 
+  // ---- Screen wake lock (ISS-02) ---------------------------------------
+  // Browsers pause GPS for pages in the background, so keep the screen on while riding.
+  async function keepAwake() {
+    if (!("wakeLock" in navigator) || wakeLock) return;
+    try {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { wakeLock = null; });
+    } catch (e) {
+      /* not allowed (e.g. battery saver): tracking still works while the screen is on */
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      flush(); // save what we have before the browser pauses the page
+    } else if (running) {
+      keepAwake(); // the lock is released automatically when the page is hidden
+      status("Resumed. Readings while the screen was off were not recorded.");
+    }
+  });
+
   // ---- Start / pause / end ---------------------------------------------
+  function stopForGood(message) {
+    if (running) pause();
+    ended = true;
+    queue.length = 0;
+    $("btn-track").disabled = true;
+    showError(message);
+  }
+
   function start() {
+    if (ended) return;
+    if (SOURCE !== "SIMULATED" && !window.isSecureContext) {
+      // Browsers block GPS on plain http:// pages except localhost (ISS-01).
+      showError("GPS needs a secure (https://) connection. Open Vigil over HTTPS, or start a Demo trip.");
+      return;
+    }
     // Creating the AudioContext inside the click lets the browser play alert sounds later.
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
     running = true;
+    keepAwake();
     $("btn-track").querySelector("span").textContent = "Pause tracking";
     if (SOURCE === "SIMULATED") {
       startSimulation();
@@ -184,6 +237,7 @@
     if (watchId !== null) navigator.geolocation.clearWatch(watchId);
     clearInterval(simTimer);
     watchId = simTimer = null; last = null;
+    if (wakeLock) wakeLock.release();
     status("Paused");
     $("btn-track").querySelector("span").textContent = "Resume tracking";
     flush();
