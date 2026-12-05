@@ -42,6 +42,26 @@ DEBUG = env("DEBUG", "False").lower() in ("1", "true", "yes")
 ALLOWED_HOSTS = [h.strip() for h in env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in env("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 
+# --- Deployment on Vercel -------------------------------------------------------
+# Vercel sets VERCEL=1 and the deployment's domains in these variables, so the
+# site works on its *.vercel.app address without editing ALLOWED_HOSTS by hand.
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+for name in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_BRANCH_URL", "VERCEL_URL"):
+    host = os.environ.get(name)
+    if host and host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(host)
+        CSRF_TRUSTED_ORIGINS.append(f"https://{host}")
+
+# Vercel ends HTTPS at its proxy and forwards plain HTTP with X-Forwarded-Proto.
+# Trusting that header makes request.is_secure() true on the live site, which the
+# Device GPS check (trips/views.py -> _gps_allowed) and secure cookies rely on.
+if ON_VERCEL or env("TRUST_X_FORWARDED_PROTO", "False").lower() in ("1", "true", "yes"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+if ON_VERCEL:
+    # The live site is HTTPS-only: redirect plain http and tell browsers to remember that for a year.
+    SECURE_SSL_REDIRECT = True
+    SECURE_HSTS_SECONDS = 60 * 60 * 24 * 365
+
 
 # --- Applications ---------------------------------------------------------------
 
@@ -60,6 +80,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",  # serves static files when DEBUG=False outside Vercel's CDN
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",  # CSRF protection for every POST form
@@ -98,7 +119,9 @@ else:
     DATABASES = {
         "default": dj_database_url.parse(
             env("DATABASE_URL", required=True),
-            conn_max_age=60,
+            # Serverless functions on Vercel don't keep idle connections, so close them after each request there.
+        conn_max_age=0 if ON_VERCEL else 60,
+        conn_health_checks=True,
             ssl_require=env("DB_SSL_REQUIRE", "True").lower() in ("1", "true", "yes"),
         )
     }
@@ -151,3 +174,15 @@ MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+
+# --- Logging ------------------------------------------------------------------
+# Errors (including the details of a 500 page) go to the console, which Vercel shows under Logs.
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {"django": {"handlers": ["console"], "level": env("DJANGO_LOG_LEVEL", "WARNING")}},
+}
+
