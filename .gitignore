@@ -28,3 +28,6 @@ Thumbs.db
 
 # Local editor/tool settings
 .claude/
+
+# Vercel CLI project link
+.vercel/
