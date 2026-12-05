@@ -6,6 +6,7 @@ This repository is the **IM2 (Information Management 2) web application**:
 
 - **Project Development 1 – Account Feature:** registration, login/logout, role-based dashboards, user profiles
 - **Project Development 2 – Core Feature: Trip Tracking & History** (vertical slice: models → views → templates)
+- **Project Development 3 – Hardening:** validation, access control, data integrity and automated tests (no new features)
 
 - **Author:** John Mark P. Pacaña — Section G2
 - **Stack:** Python Django (backend + templates), PostgreSQL on Supabase, Django built-in authentication
@@ -29,7 +30,7 @@ This repository is the **IM2 (Information Management 2) web application**:
 | Profile view & edit (name, username, email, contact number, photo, speed limit) | `accounts/views.py` → `profile` |
 | Change password | `accounts/views.py` → `change_password` |
 | CSRF protection on every form | `{% csrf_token %}` + `CsrfViewMiddleware` |
-| Secrets in `.env` | `config/settings.py`, `.env.example` |
+| Secrets in `.env`, `DEBUG` controlled by `.env` | `config/settings.py` (variables listed in Setup, step 3) |
 
 ### Roles
 
@@ -101,7 +102,7 @@ User 1 ──< Trip 1 ──< SpeedReading 1 ── 0..1 SpeedAlert
   and the time must be after the trip started and not in the future.
 - A trip can't be ended with no GPS readings.
 - Trip statistics are calculated **on the server** from the saved readings and can't be edited by hand.
-- Riders get **404** for anyone else's trip; admins get **403** on Start Trip.
+- Riders get **404** for anyone else's trip; admins get **403** on Start Trip and Edit Trip.
 
 ### Testing on a laptop
 
@@ -109,6 +110,27 @@ Laptops usually have no GPS, so choose **Demo (simulated GPS)**. It plays a samp
 that goes over 60 km/h. The readings go through exactly the same validation, saving, and alert logic as
 real GPS, and the trip is labeled **Demo** in the history. To use real GPS, open the site on a phone.
 Browsers only allow GPS on `https://` or `localhost`.
+
+---
+
+## Project Development 3: Hardening
+
+No new features in this increment. The trip feature and the account features were made hard to break.
+
+| Area | What was done | Where |
+|---|---|---|
+| PD2 issue ISS-01 | Start Trip refuses **Device GPS** when the page is not on HTTPS or localhost (server-side check), and the tracker explains why | `trips/forms.py` → `StartTripForm.clean()`, `trips/views.py` → `_gps_allowed()` |
+| PD2 issue ISS-02 | Screen Wake Lock while tracking; queued readings are saved when the page is hidden | `static/js/trip-tracker.js` |
+| PD2 issue ISS-03 | Readings with accuracy worse than 100 m are skipped and never create alerts | `SpeedAlert.MAX_ACCURACY_M`, `record_readings()` |
+| PD2 issue ISS-04 | Tests run on a local SQLite database: no Supabase, no `--keepdb` | `config/settings.py` |
+| Error handling | Custom **404, 403, 500, 400** and CSRF-failure pages; malformed JSON returns 400 instead of crashing | `templates/*.html`, `record_readings()` |
+| Access control | Every trip view requires login; roles checked in the view (`role_required`, `PermissionDenied`); other riders' trips give 404; read-only pages are GET-only, changes are POST-only | `trips/views.py`, `dashboards/views.py` |
+| Data integrity | Database constraints (one active trip per rider, one reading per timestamp, valid speed/position, end after start, no negative stats); row locking (`select_for_update`) and `transaction.atomic()` for uploads, End Trip, Start Trip and Delete | `trips/models.py`, `trips/migrations/0002_hardening_constraints.py` |
+| Duplicate submissions | Redirect after every POST; re-sent GPS batches are skipped; ending a trip twice is harmless | `trips/views.py` |
+| Tests | 71 tests in total, 41 for the trip feature (17 of them PD3 hardening tests) | `trips/tests.py` → `HardeningTests` |
+
+After pulling this version, run `python manage.py migrate` to add the new database constraints. The migration first
+removes duplicate GPS readings that older versions could have saved.
 
 ---
 
@@ -135,7 +157,7 @@ vigil/
 │   ├── views.py            # start / track / readings API / end, list / detail / edit / delete
 │   └── tests.py
 ├── templates/
-│   ├── base.html, base_dashboard.html, 403.html, 404.html
+│   ├── base.html, base_dashboard.html, 400.html, 403.html, 403_csrf.html, 404.html, 500.html
 │   ├── accounts/           # login, register, profile, change_password
 │   ├── dashboards/         # user_dashboard, admin_dashboard, manage_users
 │   ├── trips/              # start_trip, track_trip, trip_list, trip_detail, trip_edit, trip_confirm_delete
@@ -145,8 +167,8 @@ vigil/
 │   ├── js/main.js          # toasts, mobile menu, photo preview
 │   ├── js/trip-tracker.js  # GPS / demo ride, live speedometer, alerts, sends readings to Django
 │   └── img/
+├── docs/                   # PD2 and PD3 reports (PDF)
 ├── requirements.txt
-├── .env.example
 └── manage.py
 ```
 
@@ -174,12 +196,18 @@ pip install -r requirements.txt
 
 ### 3. Configure `.env`
 
-```bash
-cp .env.example .env
-```
+Create a file named `.env` in the project root with these variables:
 
-Fill in `SECRET_KEY` (generate one with the command in `.env.example`) and `DATABASE_URL`.
-**Never commit `.env`** — it's already in `.gitignore`.
+| Variable | Example / meaning |
+|---|---|
+| `SECRET_KEY` | Long random string. Generate one with `python -c "from django.core.management.utils import get_random_secret_key as g; print(g())"` |
+| `DEBUG` | `True` only on your own computer while developing; `False` everywhere else (custom error pages are shown) |
+| `ALLOWED_HOSTS` | `localhost,127.0.0.1` |
+| `DATABASE_URL` | `postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres` |
+| `DB_SSL_REQUIRE` | `True` for Supabase |
+| `TEST_ON_POSTGRES` | Optional. `True` runs the tests on `DATABASE_URL` instead of SQLite |
+
+**Never commit `.env`**: it's already in `.gitignore`.
 
 ### 4. Create the tables and an administrator
 
@@ -194,12 +222,20 @@ Open http://127.0.0.1:8000/ — you'll land on the login page.
 ### 5. Run the tests
 
 ```bash
-python manage.py test --keepdb
+python manage.py test
 ```
 
-Django runs the tests in a separate `test_postgres` database on the same server, and each test is
-rolled back, so your real data is never touched. `--keepdb` keeps that test database between runs:
-Supabase's connection pooler holds connections open, which otherwise blocks Django from deleting it.
+The tests run on a temporary local SQLite database, so they don't need the Supabase connection, finish in
+under a minute, and never touch your real data. Run one app or one group of tests with:
+
+```bash
+python manage.py test trips                      # trip feature only
+python manage.py test trips.tests.HardeningTests  # PD3 hardening tests only
+```
+
+To run them against PostgreSQL instead, set `TEST_ON_POSTGRES=True` in `.env` and use
+`python manage.py test --keepdb`. Supabase's pooler keeps connections open, which stops Django from
+deleting the test database, and `--keepdb` avoids that.
 
 ---
 
@@ -229,6 +265,12 @@ Supabase's connection pooler holds connections open, which otherwise blocks Djan
 | `develop` | Integration branch, created from `main` |
 | `feature/trip-tracking` | Trip models, Start Trip, live GPS tracking, speed alerts, End Trip |
 | `feature/trip-history` | Trip list, detail, edit, delete, dashboard integration, docs |
+| `fix/iss-04-test-database` | PD3: tests on local SQLite (ISS-04) |
+| `fix/iss-01-03-gps-tracking` | PD3: HTTPS check, wake lock, GPS accuracy filter (ISS-01 to ISS-03) |
+| `hardening/validation-error-handling` | PD3: error pages, JSON validation, GET/POST-only views, role checks |
+| `hardening/data-integrity` | PD3: database constraints, row locking, atomic saves, duplicate readings |
+| `test/core-feature-tests` | PD3: hardening tests for the trip feature |
+| `docs/pd3-hardening-report` | PD3: README and hardening report |
 
-Flow: `feature/*` → Pull Request into `develop` → Pull Request from `develop` into `main`.
-Merged feature branches are kept.
+Flow: `feature/*`, `fix/*`, `hardening/*`, `test/*` → Pull Request into `develop` → Pull Request from `develop` into `main`.
+Merged branches are kept.
