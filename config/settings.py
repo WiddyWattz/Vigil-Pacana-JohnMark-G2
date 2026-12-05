@@ -2,11 +2,12 @@
 Django settings for the Vigil project.
 
 All sensitive values (SECRET_KEY, DATABASE_URL, ...) are read from a `.env`
-file in the project root. See `.env.example` for the list of variables.
+file in the project root. The variables are listed in README.md (Setup, step 3).
 The `.env` file itself is never committed to Git.
 """
 
 import os
+import sys
 from pathlib import Path
 
 import dj_database_url
@@ -23,13 +24,20 @@ def env(name, default=None, required=False):
     """Read a setting from the environment, failing loudly if it is required but missing."""
     value = os.environ.get(name, default)
     if required and not value:
-        raise ImproperlyConfigured(f"Missing required environment variable: {name} (see .env.example)")
+        raise ImproperlyConfigured(f"Missing required environment variable: {name} (see README, step 3)")
     return value
+
+
+# `python manage.py test` runs on a local SQLite database by default, so the
+# tests are fast and never need the Supabase connection (PD2 issue ISS-04).
+# Set TEST_ON_POSTGRES=True in .env to run them against DATABASE_URL instead.
+TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
+TEST_ON_POSTGRES = env("TEST_ON_POSTGRES", "False").lower() in ("1", "true", "yes")
 
 
 # --- Core security settings ---------------------------------------------------
 
-SECRET_KEY = env("SECRET_KEY", required=True)
+SECRET_KEY = env("SECRET_KEY", "test-only-secret-key" if TESTING else None, required=True)
 DEBUG = env("DEBUG", "False").lower() in ("1", "true", "yes")
 ALLOWED_HOSTS = [h.strip() for h in env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in env("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
@@ -82,17 +90,20 @@ WSGI_APPLICATION = "config.wsgi.application"
 
 # --- Database: PostgreSQL (Supabase) -------------------------------------------
 # DATABASE_URL looks like: postgresql://USER:PASSWORD@HOST:PORT/DBNAME
-# There is intentionally no SQLite fallback.
+# The running site always uses PostgreSQL; SQLite is only used by the test runner.
 
-DATABASES = {
-    "default": dj_database_url.parse(
-        env("DATABASE_URL", required=True),
-        conn_max_age=60,
-        ssl_require=env("DB_SSL_REQUIRE", "True").lower() in ("1", "true", "yes"),
-    )
-}
-if not DATABASES["default"]["ENGINE"].endswith("postgresql"):
-    raise ImproperlyConfigured("DATABASE_URL must point to a PostgreSQL database.")
+if TESTING and not TEST_ON_POSTGRES:
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "test-db.sqlite3"}}
+else:
+    DATABASES = {
+        "default": dj_database_url.parse(
+            env("DATABASE_URL", required=True),
+            conn_max_age=60,
+            ssl_require=env("DB_SSL_REQUIRE", "True").lower() in ("1", "true", "yes"),
+        )
+    }
+    if not DATABASES["default"]["ENGINE"].endswith("postgresql"):
+        raise ImproperlyConfigured("DATABASE_URL must point to a PostgreSQL database.")
 
 
 # --- Authentication -----------------------------------------------------------
