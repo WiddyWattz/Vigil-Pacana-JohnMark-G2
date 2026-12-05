@@ -98,3 +98,21 @@ class LoginActivity(models.Model):
         browser = next((n for k, n in [("edg", "Edge"), ("opr", "Opera"), ("firefox", "Firefox"),
                                         ("chrome", "Chrome"), ("safari", "Safari")] if k in ua), "Browser")
         return f"{browser} on {os_name}"
+
+
+class StoredFile(models.Model):
+    """
+    An uploaded file (profile photos) kept in the database.
+
+    The live site runs on Vercel, whose filesystem is read-only, so uploads
+    can't be saved to MEDIA_ROOT. See accounts/storage.py.
+    """
+
+    name = models.CharField(max_length=255, unique=True)
+    content = models.BinaryField()
+    content_type = models.CharField(max_length=100)
+    size = models.PositiveIntegerField()
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name

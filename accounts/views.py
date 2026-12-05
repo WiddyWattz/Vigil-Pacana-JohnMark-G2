@@ -2,10 +2,12 @@ from django.contrib import messages
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
-from django.shortcuts import redirect, render
-from django.views.decorators.http import require_http_methods
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_GET, require_http_methods
 
 from .forms import LoginForm, ProfileForm, RegistrationForm, StyledPasswordChangeForm
+from .models import StoredFile
 
 
 @require_http_methods(["GET", "POST"])
@@ -59,9 +61,12 @@ def profile(request):
     request.user, so a user can never open or edit someone else's profile.
     """
     if request.method == "POST":
+        old_photo = request.user.profile_photo.name
         form = ProfileForm(request.POST, request.FILES, instance=request.user)
         if form.is_valid():
-            form.save()
+            user = form.save()
+            if old_photo and old_photo != user.profile_photo.name:
+                StoredFile.objects.filter(name=old_photo).delete()  # don't keep replaced photos
             messages.success(request, "Your profile has been updated.")
             return redirect("accounts:profile")
         messages.error(request, "Please correct the errors below.")
@@ -90,3 +95,17 @@ def change_password(request):
             return redirect("accounts:profile")
         messages.error(request, "Please correct the errors below.")
     return render(request, "accounts/change_password.html", {"form": form, "active": "password"})
+
+
+@login_required
+@require_GET
+def media_file(request, name):
+    """Serve an uploaded file (profile photo) from the database. Only logged-in users can load them."""
+    stored = get_object_or_404(StoredFile, name=name)
+    response = HttpResponse(bytes(stored.content), content_type=stored.content_type)
+    response["Content-Length"] = stored.size
+    response["Cache-Control"] = "private, max-age=86400"
+    if not stored.content_type.startswith("image/"):
+        response["Content-Disposition"] = "attachment"
+    return response
+
