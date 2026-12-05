@@ -7,10 +7,27 @@ This repository is the **IM2 (Information Management 2) web application**:
 - **Project Development 1 – Account Feature:** registration, login/logout, role-based dashboards, user profiles
 - **Project Development 2 – Core Feature: Trip Tracking & History** (vertical slice: models → views → templates)
 - **Project Development 3 – Hardening:** validation, access control, data integrity and automated tests (no new features)
+- **Final increment – Deployment:** live on Vercel with the Supabase database
 
+- **Deployment link:** **https://vigil-pacana-johnmark-g2.vercel.app**
+- **GitHub repository:** https://github.com/WiddyWattz/Vigil-Pacana-JohnMark-G2
+- **Final SRS:** `docs/Vigil-Pacana-JohnMark-G2-SRS.pdf`
 - **Author:** John Mark P. Pacaña — Section G2
-- **Stack:** Python Django (backend + templates), PostgreSQL on Supabase, Django built-in authentication
+- **Stack:** Python Django (backend + templates), PostgreSQL on Supabase, Django built-in authentication, hosted on Vercel
 - **Design:** black & white
+
+## Test accounts
+
+Test passwords only. They work on the deployed site.
+
+| Role | Username | Email | Password |
+|---|---|---|---|
+| Administrator | `admin_test` | admin_test@vigil.test | `Vigil-0e9e64!` |
+| Rider | `rider_test` | rider_test@vigil.test | `Vigil-29aaaf!` |
+
+`rider_test` has sample trips with GPS readings and speed alerts. The Administrator also sees a second
+rider's sample trips (`sample_rider`, which can't log in). To try live tracking on a laptop, start a
+**Demo (simulated GPS)** trip. On a phone, **Device GPS** works because the site is served over HTTPS.
 
 ---
 
@@ -108,8 +125,8 @@ User 1 ──< Trip 1 ──< SpeedReading 1 ── 0..1 SpeedAlert
 
 Laptops usually have no GPS, so choose **Demo (simulated GPS)**. It plays a sample ride near Cebu IT Park
 that goes over 60 km/h. The readings go through exactly the same validation, saving, and alert logic as
-real GPS, and the trip is labeled **Demo** in the history. To use real GPS, open the site on a phone.
-Browsers only allow GPS on `https://` or `localhost`.
+real GPS, and the trip is labeled **Demo** in the history. To use real GPS, open the deployed site on a phone.
+Browsers only allow GPS on `https://` or `localhost`, and the deployed site is HTTPS.
 
 ---
 
@@ -134,6 +151,60 @@ removes duplicate GPS readings that older versions could have saved.
 
 ---
 
+## Deployment (Vercel + Supabase)
+
+The live site is **https://vigil-pacana-johnmark-g2.vercel.app**. It is deployed from the `main` branch: every merge into `main` deploys
+automatically.
+
+| Requirement | How it is met |
+|---|---|
+| Hosting | Vercel (Hobby plan), function region `hnd1` (Tokyo), next to the Supabase database (`ap-northeast-1`) |
+| Database | Supabase PostgreSQL (session pooler). SQLite is only used by the test runner |
+| `DEBUG = False` | `DEBUG` is not set on Vercel, and `config/settings.py` defaults it to `False` |
+| Secrets | `SECRET_KEY` and `DATABASE_URL` are Vercel environment variables, never in the code |
+| `ALLOWED_HOSTS` / `CSRF_TRUSTED_ORIGINS` | Added automatically from Vercel's `VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL` (`config/settings.py`) |
+| HTTPS | Vercel serves HTTPS; Django trusts `X-Forwarded-Proto`, redirects http to https and sends HSTS |
+| Static files | Vercel runs `collectstatic` during the build (because `STATIC_ROOT` is set) and serves `/static/` from its CDN. WhiteNoise serves them when running elsewhere with `DEBUG=False` |
+| Production server | Vercel's Python runtime runs the WSGI app (`config.wsgi.application`); `runserver` is never used. It replaces gunicorn, which serverless hosting doesn't use |
+| Uploads | Vercel's filesystem is read-only, so profile photos are stored in the database (`accounts/storage.py`) |
+| Migrations | Run against Supabase from a computer with the production `DATABASE_URL` (step 4 below) |
+| Custom 404 | `templates/404.html` is shown because `DEBUG` is `False` |
+
+### Deployment steps I followed
+
+1. **Production settings** (branch `deploy/production-settings`): Vercel domains in `ALLOWED_HOSTS` and
+   `CSRF_TRUSTED_ORIGINS`, `SECURE_PROXY_SSL_HEADER`, HTTPS redirect + HSTS on Vercel, database connections
+   closed after each request, WhiteNoise, console logging. Added `vercel.json` (region `hnd1`) and
+   `.python-version` (3.13).
+2. **Uploads** (branch `fix/profile-photo-storage`): profile photos moved to a database storage backend.
+3. **Database:** ran the migrations and the sample data against Supabase from my computer, using the
+   production `DATABASE_URL` in `.env`:
+   ```bash
+   python manage.py migrate
+   python manage.py seed_demo      # sample trips for rider_test and sample_rider
+   ```
+   The two test accounts already existed in Supabase from Project Development 2 (same passwords as above).
+4. **Vercel project:** Vercel dashboard → **Add New… → Project** → import
+   `WiddyWattz/Vigil-Pacana-JohnMark-G2`. Vercel detects Django from `manage.py` (framework preset
+   **Django**, no build command needed). Production branch: `main`. Project name `vigil-pacana-johnmark-g2`.
+5. **Environment variables** (Project → Settings → Environment Variables, for Production and Preview):
+
+   | Name | Value |
+   |---|---|
+   | `SECRET_KEY` | a new random key, different from the one on my computer |
+   | `DATABASE_URL` | the Supabase **Session pooler** URI (port 5432) |
+   | `DB_SSL_REQUIRE` | `True` |
+
+   `DEBUG` is left unset (so it is `False`). `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` don't need to be set.
+6. **Deploy:** merging `develop` into `main` triggers the production deployment. Then I checked the live
+   site in a private window: login for both roles, start/track/end a Demo trip, trip history, profile,
+   the 403 page for the wrong role and the custom 404 page.
+
+Free hosting note: Supabase pauses a free project after about a week without use. If the site shows a
+server error, resume the project in the Supabase dashboard and wait a few minutes.
+
+---
+
 ## Project structure
 
 ```
@@ -146,6 +217,7 @@ vigil/
 │   ├── forms.py            # server-side validation
 │   ├── views.py
 │   ├── decorators.py       # @role_required
+│   ├── storage.py          # stores uploaded profile photos in the database (StoredFile)
 │   ├── signals.py          # records each login for the dashboard charts
 │   └── tests.py
 ├── dashboards/             # role-specific dashboards + admin user management
@@ -155,6 +227,7 @@ vigil/
 │   ├── models.py           # Trip, SpeedReading, SpeedAlert
 │   ├── forms.py            # StartTripForm, ReadingForm (JSON validation), TripEditForm
 │   ├── views.py            # start / track / readings API / end, list / detail / edit / delete
+│   ├── management/commands/seed_demo.py   # sample trips for the deployed demo
 │   └── tests.py
 ├── templates/
 │   ├── base.html, base_dashboard.html, 400.html, 403.html, 403_csrf.html, 404.html, 500.html
@@ -167,7 +240,9 @@ vigil/
 │   ├── js/main.js          # toasts, mobile menu, photo preview
 │   ├── js/trip-tracker.js  # GPS / demo ride, live speedometer, alerts, sends readings to Django
 │   └── img/
-├── docs/                   # PD2 and PD3 reports (PDF)
+├── docs/                   # PD2 and PD3 reports and the Final SRS (PDF)
+├── vercel.json             # Vercel settings: function region hnd1 (Tokyo)
+├── .python-version         # Python 3.13 for the Vercel build
 ├── requirements.txt
 └── manage.py
 ```
@@ -271,6 +346,10 @@ deleting the test database, and `--keepdb` avoids that.
 | `hardening/data-integrity` | PD3: database constraints, row locking, atomic saves, duplicate readings |
 | `test/core-feature-tests` | PD3: hardening tests for the trip feature |
 | `docs/pd3-hardening-report` | PD3: README and hardening report |
+| `deploy/production-settings` | Final: Vercel settings, `vercel.json`, HTTPS, WhiteNoise, logging |
+| `fix/profile-photo-storage` | Final: profile photos stored in the database (read-only filesystem on Vercel) |
+| `deploy/sample-data` | Final: `seed_demo` command for sample trips |
+| `deploy/readme-and-srs` | Final: README deployment section and Final SRS |
 
-Flow: `feature/*`, `fix/*`, `hardening/*`, `test/*` → Pull Request into `develop` → Pull Request from `develop` into `main`.
+Flow: `feature/*`, `fix/*`, `hardening/*`, `test/*`, `deploy/*` → Pull Request into `develop` → Pull Request from `develop` into `main`.
 Merged branches are kept.
